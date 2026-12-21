@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import contextlib
+import errno
+import os
 import time
 from pathlib import Path
 from typing import Iterator
@@ -12,6 +14,9 @@ try:
 except ImportError:  # Windows
     fcntl = None  # type: ignore[assignment]
     import msvcrt
+
+_RETRY_ERRNOS = frozenset({errno.EACCES, errno.EDEADLK, 13, 36})
+_RETRY_WINERRORS = frozenset({33, 36})
 
 
 @contextlib.contextmanager
@@ -26,13 +31,21 @@ def exclusive_file_lock(lock_path: Path) -> Iterator[None]:
             finally:
                 fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
         else:
-            lf.seek(0)
+            lf.seek(0, os.SEEK_END)
+            if lf.tell() == 0:
+                lf.write(b"\0")
+                lf.flush()
             while True:
+                lf.seek(0)
                 try:
-                    msvcrt.locking(lf.fileno(), msvcrt.LK_LOCK, 1)
+                    msvcrt.locking(lf.fileno(), msvcrt.LK_NBLCK, 1)
                     break
-                except OSError:
-                    time.sleep(0.05)
+                except OSError as exc:
+                    winerr = getattr(exc, "winerror", None)
+                    if exc.errno in _RETRY_ERRNOS or winerr in _RETRY_WINERRORS:
+                        time.sleep(0.02)
+                        continue
+                    raise
             try:
                 yield
             finally:

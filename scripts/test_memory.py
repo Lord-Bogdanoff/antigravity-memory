@@ -40,7 +40,7 @@ def _make_isolated_root(tmp: Path) -> tuple[Path, Path]:
 
 
 def test_privacy_manifest_classifier_precision_and_egress() -> None:
-    with tempfile.TemporaryDirectory() as td:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
         root, _ = _make_isolated_root(Path(td))
         (root / "vault" / "USER.md").write_text(
             '<!-- ab:meta {"id":"u1","title":"Standing Rule","scope":"global","trust_tier":"user_verified","evergreen":true} -->\n'
@@ -85,7 +85,7 @@ def test_privacy_manifest_classifier_precision_and_egress() -> None:
 
 
 def test_concurrency_metadata_sync_candidates_and_rebuild() -> None:
-    with tempfile.TemporaryDirectory() as td:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
         root, cache = _make_isolated_root(Path(td))
         store = MemoryStore(root_dir=root, cache_dir=cache)
 
@@ -170,7 +170,7 @@ def test_concurrency_metadata_sync_candidates_and_rebuild() -> None:
 
 
 def test_retrieval_chunking_file_switch_and_tool_markers() -> None:
-    with tempfile.TemporaryDirectory() as td:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
         root, cache = _make_isolated_root(Path(td))
         store = MemoryStore(root_dir=root, cache_dir=cache)
 
@@ -213,7 +213,7 @@ def test_retrieval_chunking_file_switch_and_tool_markers() -> None:
 
 
 def test_skill_state_machine_isolated_git_and_hooks() -> None:
-    with tempfile.TemporaryDirectory() as td:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
         root, cache = _make_isolated_root(Path(td))
         good_skill = (
             "---\nname: demo-workflow\n"
@@ -430,7 +430,7 @@ def test_ranking_stopwords_sticky_scope_tool_extraction_and_telemetry() -> None:
 
 
 def test_v12_eligibility_separation_supersedes_entity_cue_and_skill_lineage() -> None:
-    with tempfile.TemporaryDirectory() as td:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
         root, cache = _make_isolated_root(Path(td))
         store = MemoryStore(root_dir=root, cache_dir=cache)
 
@@ -581,7 +581,7 @@ def test_v12_eligibility_separation_supersedes_entity_cue_and_skill_lineage() ->
 
 
 def test_v121_atomic_supersession_recovery_and_degraded_duplicates() -> None:
-    with tempfile.TemporaryDirectory() as td:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
         root, cache = _make_isolated_root(Path(td))
         store = MemoryStore(root_dir=root, cache_dir=cache)
 
@@ -834,7 +834,7 @@ def test_v121_atomic_supersession_recovery_and_degraded_duplicates() -> None:
 
 
 def test_v122_cross_process_retirement_recent_and_legacy_skill_upgrade() -> None:
-    with tempfile.TemporaryDirectory() as td:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
         root, cache = _make_isolated_root(Path(td))
         writer = MemoryStore(root_dir=root, cache_dir=cache)
 
@@ -944,6 +944,79 @@ def test_v122_cross_process_retirement_recent_and_legacy_skill_upgrade() -> None
             pass
 
 
+
+def test_windows_portability_locks_and_paths() -> None:
+    import errno
+    import types
+    import antigravity_memory.file_lock as file_lock
+    from antigravity_memory.redactor import is_denied_path
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+        root, cache = _make_isolated_root(Path(td))
+
+        # 1. exclusive_file_lock serializes concurrent threads cleanly
+        shared_counter = [0]
+        lock_file = cache / "thread_test.lock"
+
+        def _inc() -> None:
+            for _ in range(25):
+                with file_lock.exclusive_file_lock(lock_file):
+                    cur = shared_counter[0]
+                    shared_counter[0] = cur + 1
+
+        threads = [threading.Thread(target=_inc) for _ in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert shared_counter[0] == 100
+
+        # 2. Simulated Windows msvcrt branch: 1-byte creation, LK_NBLCK retry on EACCES, unlock on exit
+        calls: list[tuple[int, int]] = []
+        attempts = [0]
+
+        def _fake_locking(fd: int, mode: int, nbytes: int) -> None:
+            calls.append((mode, nbytes))
+            if mode == 2:  # LK_NBLCK
+                attempts[0] += 1
+                if attempts[0] <= 2:
+                    raise OSError(errno.EACCES, "locked")
+
+        fake_msvcrt = types.SimpleNamespace(LK_NBLCK=2, LK_UNLCK=0, locking=_fake_locking)
+        orig_fcntl = file_lock.fcntl
+        orig_msvcrt = getattr(file_lock, "msvcrt", None)
+        win_lock_file = cache / "win_test.lock"
+        file_lock.fcntl = None
+        file_lock.msvcrt = fake_msvcrt
+        try:
+            with file_lock.exclusive_file_lock(win_lock_file):
+                assert win_lock_file.stat().st_size >= 1
+        finally:
+            file_lock.fcntl = orig_fcntl
+            if orig_msvcrt is not None:
+                file_lock.msvcrt = orig_msvcrt
+        assert calls == [(2, 1), (2, 1), (2, 1), (0, 1)], f"Unexpected msvcrt lock sequence: {calls}"
+
+        # 3. post_tool_skill_usage.py handles Windows backslash SKILL.md paths cleanly
+        usage_py = ROOT / "plugins" / "antigravity-memory" / "hooks" / "post_tool_skill_usage.py"
+        win_path = r"C:\Users\dev\antigravity-memory\plugins\antigravity-memory\skills\win-demo\SKILL.md"
+        env = dict(os.environ, ANTIGRAVITY_MEMORY_CACHE_DIR=str(cache))
+        subprocess.run(
+            [sys.executable, str(usage_py)],
+            input=json.dumps({"toolCall": {"args": {"Path": win_path}}}),
+            text=True,
+            capture_output=True,
+            env=env,
+            check=True,
+        )
+        usage_data = json.loads((cache / "skill_usage.json").read_text(encoding="utf-8"))
+        assert usage_data["win-demo"]["views"] == 1
+
+        # 4. is_denied_path catches Windows backslash credential paths
+        cfg = load_redaction_config(root)
+        assert is_denied_path(r"C:\Users\dev\.ssh\id_ed25519", cfg) is True
+
+
 def main() -> None:
     tests = [
         test_privacy_manifest_classifier_precision_and_egress,
@@ -954,6 +1027,7 @@ def main() -> None:
         test_v12_eligibility_separation_supersedes_entity_cue_and_skill_lineage,
         test_v121_atomic_supersession_recovery_and_degraded_duplicates,
         test_v122_cross_process_retirement_recent_and_legacy_skill_upgrade,
+        test_windows_portability_locks_and_paths,
     ]
     for fn in tests:
         fn()

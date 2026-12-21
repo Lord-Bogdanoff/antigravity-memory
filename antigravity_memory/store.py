@@ -561,7 +561,7 @@ class MemoryStore:
         for p in paths:
             try:
                 st = os.stat(p)
-                rel = str(p.relative_to(self.vault_dir))
+                rel = p.relative_to(self.vault_dir).as_posix()
                 fp.append((rel, int(st.st_ino), int(st.st_mtime_ns), int(st.st_size)))
             except OSError:
                 continue
@@ -591,7 +591,7 @@ class MemoryStore:
 
         needs_tomb = any(tid not in tomb_ids for tid in inferred)
         needs_md = any(
-            ent["id"] in all_retired and "archives/" not in str(ent.get("path") or "")
+            ent["id"] in all_retired and "archives/" not in str(ent.get("path") or "").replace("\\", "/")
             for ent in entries
         )
         needs_db = False
@@ -653,7 +653,7 @@ class MemoryStore:
             by_path: dict[str, list[str]] = {}
             for ent in fresh_entries:
                 rel_path = str(ent.get("path") or "")
-                if ent["id"] in all_retired and rel_path and "archives/" not in rel_path:
+                if ent["id"] in all_retired and rel_path and "archives/" not in rel_path.replace("\\", "/"):
                     by_path.setdefault(rel_path, []).append(ent["id"])
             for rel_path, ids_to_strip in by_path.items():
                 md_path = self.root_dir / rel_path
@@ -835,7 +835,7 @@ class MemoryStore:
     def parse_markdown_file(self, md_path: Path) -> list[dict[str, Any]]:
         """Parse a canonical or archival Markdown file into structured chunks."""
         text = md_path.read_text(encoding="utf-8", errors="replace")
-        rel_path = str(md_path.relative_to(self.root_dir)) if md_path.is_relative_to(self.root_dir) else str(md_path)
+        rel_path = md_path.relative_to(self.root_dir).as_posix() if md_path.is_relative_to(self.root_dir) else str(md_path).replace("\\", "/")
         default_evergreen = md_path.name in ("MEMORY.md", "USER.md") and "archives" not in rel_path
         default_source = "hermes" if "/hermes/" in rel_path else ("codex" if "/codex/" in rel_path else "vault")
 
@@ -1149,7 +1149,7 @@ class MemoryStore:
             target = episodic_dir / f"{date_str}.md"
 
         block = f"\n<!-- ab:meta {json.dumps(meta, separators=(',', ':'))} -->\n{body_text}\n"
-        rel_path = str(target.relative_to(self.root_dir))
+        rel_path = target.relative_to(self.root_dir).as_posix()
 
         vec_bytes: bytes | None = None
         if self._vec_enabled:
@@ -1188,11 +1188,11 @@ class MemoryStore:
                         conn.close()
                 if not target_row or supersedes_id in tomb_ids:
                     raise ValueError(f"Cannot supersede missing or retired document: {supersedes_id}")
-                if "archives/" in str(target_row["path"]) or target_row["source"] == "antigravity":
+                if "archives/" in str(target_row["path"]).replace("\\", "/") or target_row["source"] == "antigravity":
                     raise ValueError(f"Cannot supersede immutable/archive document: {supersedes_id}")
                 old_rel_path = str(target_row["path"])
                 old_md_path = self.root_dir / old_rel_path
-                if old_md_path.exists() and "archives/" not in old_rel_path:
+                if old_md_path.exists() and "archives/" not in old_rel_path.replace("\\", "/"):
                     for old_ent in self.parse_markdown_file(old_md_path):
                         if old_ent["id"] == supersedes_id and old_ent.get("supersedes"):
                             prev_sup = str(old_ent["supersedes"]).strip()
@@ -1277,7 +1277,7 @@ class MemoryStore:
                         }
                     ]
                 )
-                if old_md_path is not None and old_md_path != target and old_md_path.exists() and "archives/" not in (old_rel_path or ""):
+                if old_md_path is not None and old_md_path != target and old_md_path.exists() and "archives/" not in (old_rel_path or "").replace("\\", "/"):
                     old_raw = old_md_path.read_text(encoding="utf-8", errors="replace")
                     old_updated, removed = self._strip_markdown_block(old_raw, supersedes_id)
                     if removed:
@@ -1361,7 +1361,7 @@ class MemoryStore:
             if not row:
                 raise ValueError(f"Document not found: {doc_id}")
             rel_path = str(row["path"])
-            if "archives/" in rel_path or row["source"] == "antigravity":
+            if "archives/" in rel_path.replace("\\", "/") or row["source"] == "antigravity":
                 raise ValueError(f"Cannot patch immutable/archive document: {doc_id}")
             md_path = self.root_dir / rel_path
             if not md_path.exists():
@@ -1486,7 +1486,7 @@ class MemoryStore:
                 f.write(json.dumps(record, ensure_ascii=False) + "\n")
                 f.flush()
                 os.fsync(f.fileno())
-        return {"staged": True, "candidate_id": cid, "path": str(cand_file.relative_to(self.root_dir))}
+        return {"staged": True, "candidate_id": cid, "path": cand_file.relative_to(self.root_dir).as_posix()}
 
     def list_candidates(self, status: str = "pending", limit: int = 30) -> dict[str, Any]:
         """List staged memory candidates filtered by status (pending, promoted, discarded, all)."""
@@ -1670,7 +1670,7 @@ class MemoryStore:
             # Atomically strip block in canonical Markdown if local file exists
             if path_rel:
                 md_path = self.root_dir / path_rel
-                if md_path.exists() and "archives/" not in path_rel:
+                if md_path.exists() and "archives/" not in path_rel.replace("\\", "/"):
                     raw = md_path.read_text(encoding="utf-8")
                     updated, removed = self._strip_markdown_block(raw, doc_id)
                     if removed:

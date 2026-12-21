@@ -196,7 +196,7 @@ def run_benchmark(no_vectors: bool = False) -> dict[str, Any]:
         os.environ["HF_HOME"] = str(real_hf)
         os.environ["HF_HUB_OFFLINE"] = "1"
 
-    with tempfile.TemporaryDirectory(prefix="ab_eval_") as td:
+    with tempfile.TemporaryDirectory(prefix="ab_eval_", ignore_cleanup_errors=True) as td:
         root = Path(td) / "root"
         cache = Path(td) / "cache"
         ids = _seed_benchmark_corpus(root, cache)

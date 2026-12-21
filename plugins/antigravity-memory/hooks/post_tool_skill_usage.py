@@ -2,11 +2,7 @@
 
 from __future__ import annotations
 
-try:
-    import fcntl
-except ImportError:  # Windows
-    fcntl = None  # type: ignore[assignment]
-    import msvcrt
+import errno
 import json
 import os
 import sys
@@ -14,6 +10,15 @@ import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None  # type: ignore[assignment]
+    import msvcrt
+
+_RETRY_ERRNOS = frozenset({errno.EACCES, errno.EDEADLK, 13, 36})
+_RETRY_WINERRORS = frozenset({33, 36})
 
 
 def _atomic_write(path: Path, text: str) -> None:
@@ -45,11 +50,12 @@ def main() -> None:
         tool_call = payload.get("toolCall") or {}
         args = tool_call.get("args") or {}
         path_str = str(args.get("Path") or args.get("path") or "").strip()
-        if not (path_str.endswith("/SKILL.md") or path_str.endswith("\\SKILL.md")):
+        norm_path = path_str.replace("\\", "/")
+        if not norm_path.endswith("/SKILL.md"):
             sys.stdout.write("{}")
             return
 
-        skill_name = Path(path_str).parent.name
+        skill_name = Path(norm_path).parent.name
         if not skill_name:
             sys.stdout.write("{}")
             return
@@ -67,13 +73,21 @@ def main() -> None:
             if fcntl is not None:
                 fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
             else:
-                lf.seek(0)
+                lf.seek(0, os.SEEK_END)
+                if lf.tell() == 0:
+                    lf.write(b"\0")
+                    lf.flush()
                 while True:
+                    lf.seek(0)
                     try:
-                        msvcrt.locking(lf.fileno(), msvcrt.LK_LOCK, 1)
+                        msvcrt.locking(lf.fileno(), msvcrt.LK_NBLCK, 1)
                         break
-                    except OSError:
-                        time.sleep(0.05)
+                    except OSError as exc:
+                        winerr = getattr(exc, "winerror", None)
+                        if exc.errno in _RETRY_ERRNOS or winerr in _RETRY_WINERRORS:
+                            time.sleep(0.02)
+                            continue
+                        raise
             try:
                 data: dict = {}
                 if usage_path.exists():
