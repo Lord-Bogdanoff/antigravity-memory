@@ -291,7 +291,7 @@ def test_skill_state_machine_isolated_git_and_hooks() -> None:
 
 
 def test_ranking_stopwords_sticky_scope_tool_extraction_and_telemetry() -> None:
-    with tempfile.TemporaryDirectory() as td:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
         root, cache = _make_isolated_root(Path(td))
         store = MemoryStore(root_dir=root, cache_dir=cache)
 

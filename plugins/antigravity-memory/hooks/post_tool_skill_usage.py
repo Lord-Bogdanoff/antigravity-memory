@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
-import fcntl
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None  # type: ignore[assignment]
+    import msvcrt
 import json
 import os
 import sys
 import tempfile
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -40,7 +45,7 @@ def main() -> None:
         tool_call = payload.get("toolCall") or {}
         args = tool_call.get("args") or {}
         path_str = str(args.get("Path") or args.get("path") or "").strip()
-        if not path_str.endswith("/SKILL.md"):
+        if not (path_str.endswith("/SKILL.md") or path_str.endswith("\\SKILL.md")):
             sys.stdout.write("{}")
             return
 
@@ -58,8 +63,17 @@ def main() -> None:
         lock_path = cache_dir / "skill_usage.lock"
         usage_path = cache_dir / "skill_usage.json"
 
-        with lock_path.open("a+") as lf:
-            fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+        with lock_path.open("a+b") as lf:
+            if fcntl is not None:
+                fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+            else:
+                lf.seek(0)
+                while True:
+                    try:
+                        msvcrt.locking(lf.fileno(), msvcrt.LK_LOCK, 1)
+                        break
+                    except OSError:
+                        time.sleep(0.05)
             try:
                 data: dict = {}
                 if usage_path.exists():
@@ -81,7 +95,14 @@ def main() -> None:
                 data[skill_name] = entry
                 _atomic_write(usage_path, json.dumps(data, indent=2, sort_keys=True))
             finally:
-                fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+                if fcntl is not None:
+                    fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+                else:
+                    lf.seek(0)
+                    try:
+                        msvcrt.locking(lf.fileno(), msvcrt.LK_UNLCK, 1)
+                    except OSError:
+                        pass
     except Exception:
         pass
     sys.stdout.write("{}")

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import hashlib
 import json
 import os
@@ -13,6 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
+from .file_lock import exclusive_file_lock
 from .redactor import detect_secrets, scan_threat_content, scrub_text
 
 SKILL_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,48}$")
@@ -59,15 +59,8 @@ def _skill_lock(root_dir: Path, name: str) -> Iterator[None]:
         or os.environ.get("AGENT_BRAIN_CACHE_DIR")
         or Path.home() / ".cache" / "antigravity-memory"
     )
-    lock_dir = cache_dir / "skill_locks"
-    lock_dir.mkdir(parents=True, exist_ok=True)
-    lock_file = lock_dir / f"{name}.lock"
-    with lock_file.open("a+") as lf:
-        fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+    with exclusive_file_lock(cache_dir / "skill_locks" / f"{name}.lock"):
+        yield
 
 
 def _extract_frontmatter_field(fm: str, field: str) -> str:

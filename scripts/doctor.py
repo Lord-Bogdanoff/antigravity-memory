@@ -23,7 +23,7 @@ if str(ROOT) not in sys.path:
 
 from antigravity_memory.redactor import scrub_text  # noqa: E402
 
-VENV_PY = ROOT / ".venv" / "bin" / "python"
+VENV_PY = ROOT / ".venv" / ("Scripts" if os.name == "nt" else "bin") / ("python.exe" if os.name == "nt" else "python")
 PYTHON_BIN = str(VENV_PY) if VENV_PY.exists() else sys.executable
 
 

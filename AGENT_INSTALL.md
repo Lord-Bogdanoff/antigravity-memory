@@ -1,6 +1,8 @@
 # Agent Installation Runbook
 
 > **For AI Agents:** Follow Steps 1–8 to install **Antigravity Memory** on a fresh setup, or jump straight to **[Upgrading an Existing Installation](#upgrading-an-existing-installation)** to update an existing install. All steps are idempotent and non-destructive. Do not overwrite existing `vault/USER.md`, `vault/MEMORY.md`, `config/redaction.json`, or unrelated entries in `~/.gemini/config/plugins.json`.
+>
+> **Windows note:** Replace `.venv/bin/python` with `.venv/Scripts/python.exe` in all commands and rendered JSON configs (`mcp_config.json`, `hooks.json`, `sidecar.json`), use forward slashes in JSON paths (e.g. `C:/Users/<you>/antigravity-memory`), and use a three-slash `file:///` URI in `workspace_uris` (e.g. `file:///C:/Users/<you>/antigravity-memory`).
 
 ## 1. Choose Install Directory & Clone
 

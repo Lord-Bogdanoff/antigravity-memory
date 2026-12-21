@@ -71,9 +71,31 @@ def main() -> None:
         )
         cache_dir.mkdir(parents=True, exist_ok=True)
         log_path = cache_dir / "indexer.log"
-        venv_py = CODE_ROOT / ".venv" / "bin" / "python"
-        py_bin = str(venv_py) if venv_py.exists() else sys.executable
+        if os.name == "nt":
+            py_bin = CODE_ROOT / ".venv" / "Scripts" / "pythonw.exe"
+            if not py_bin.exists():
+                py_bin = CODE_ROOT / ".venv" / "Scripts" / "python.exe"
+        else:
+            py_bin = CODE_ROOT / ".venv" / "bin" / "python"
+        if not py_bin.exists():
+            py_bin = Path(sys.executable)
         indexer = CODE_ROOT / "scripts" / "index_transcript.py"
+
+        popen_kwargs: dict[str, object] = {
+            "stdin": subprocess.DEVNULL,
+            "close_fds": True,
+        }
+        if os.name == "nt":
+            startupinfo = subprocess.STARTUPINFO()
+            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            startupinfo.wShowWindow = subprocess.SW_HIDE
+            popen_kwargs["startupinfo"] = startupinfo
+            popen_kwargs["creationflags"] = (
+                getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+                | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            )
+        else:
+            popen_kwargs["start_new_session"] = True
 
         with log_path.open("ab") as log_f:
             subprocess.Popen(
@@ -87,11 +109,9 @@ def main() -> None:
                     "--cwd",
                     cwd,
                 ],
-                stdin=subprocess.DEVNULL,
                 stdout=log_f,
                 stderr=log_f,
-                start_new_session=True,
-                close_fds=True,
+                **popen_kwargs,
             )
     except Exception:
         pass

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import hashlib
 import json
 import math
@@ -20,6 +19,7 @@ from typing import Any, Iterator
 
 import numpy as np
 
+from .file_lock import exclusive_file_lock
 from .redactor import (
     contains_suspicious_directives,
     infer_scope,
@@ -240,14 +240,8 @@ class MemoryStore:
     @contextlib.contextmanager
     def vault_lock(self) -> Iterator[None]:
         """Shared interprocess exclusive lock serializing all canonical vault Markdown mutations."""
-        lock_path = self.cache_dir / "vault_write.lock"
-        lock_path.parent.mkdir(parents=True, exist_ok=True)
-        with lock_path.open("a+") as lf:
-            fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+        with exclusive_file_lock(self.cache_dir / "vault_write.lock"):
+            yield
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), timeout=5.0, check_same_thread=False)

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import fcntl
 import json
 import os
 import re
@@ -21,6 +20,7 @@ for _p in (str(CODE_ROOT), str(ROOT)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+from antigravity_memory.file_lock import exclusive_file_lock
 from antigravity_memory.redactor import (
     infer_scope,
     is_denied_path,
@@ -227,101 +227,95 @@ def index_one(conversation_id: str, transcript_path: Path, cwd: str, store: Memo
     if not transcript_path.exists():
         return {"skipped": "missing_transcript"}
 
-    lock_file = store.cache_dir / "indexer.lock"
-    lock_file.parent.mkdir(parents=True, exist_ok=True)
-    with lock_file.open("a+") as lf:
-        fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
-        try:
-            last_idx, last_offset, stored_path, stored_cwd = store.get_cursor_state(conversation_id)
-            sticky_scope = store.get_cursor_scope(conversation_id)
-            effective_cwd = (cwd or "").strip() or stored_cwd
-            # Reset byte_offset if switching files (e.g. transcript.jsonl -> transcript_full.jsonl)
-            seek_offset = last_offset if stored_path == str(transcript_path) else 0
-            max_idx, new_offset, turns = _extract_turns_incremental(transcript_path, last_idx, seek_offset)
-            conv_private = (sticky_scope == "private_ops") or (infer_scope("", effective_cwd, cfg) == "private_ops")
-            if not turns:
-                if max_idx > last_idx or new_offset != last_offset or stored_path != str(transcript_path):
-                    store.set_cursor(
-                        conversation_id,
-                        str(transcript_path),
-                        max_idx,
-                        byte_offset=new_offset,
-                        cwd=effective_cwd,
-                        scope="private_ops" if conv_private else None,
-                    )
-                return {"indexed": 0, "last_step_index": max_idx}
-
-            first_user = next((t["text"] for t in turns if t["role"] == "user"), "")
-            title_hint = scrub_text(
-                first_user.splitlines()[0][:80] if first_user else f"Antigravity session {conversation_id[:8]}"
-            )
-            base_title = f"Session {conversation_id[:8]}: {title_hint}"
-
-            chunks = _chunk_turns(turns, target_chars=TARGET_CHUNK_CHARS)
-            prepared_chunks: list[tuple[int, list[dict], str, str]] = []
-            for ch_idx, ch_turns in enumerate(chunks):
-                if not any(t["role"] in ("user", "assistant") for t in ch_turns):
-                    continue
-                first_ts = ch_turns[0]["created_at"] or datetime.now(timezone.utc).replace(microsecond=0).isoformat()
-                rendered: list[str] = []
-                for t in ch_turns:
-                    if t["role"] == "tool":
-                        rendered.append(t["text"])
-                    else:
-                        cleaned = scrub_text(t["text"])
-                        part_suffix = f" part {t['part']}" if t.get("part") else ""
-                        rendered.append(f"**{t['role']}** (step {t['step_index']}{part_suffix}):\n{cleaned}")
-                body = "\n\n".join(rendered)
-                if infer_scope(body, effective_cwd, cfg) == "private_ops":
-                    conv_private = True
-                prepared_chunks.append((ch_idx, ch_turns, first_ts, body))
-
-            if conv_private:
-                store.promote_conversation_scope(conversation_id, "private_ops")
-
-            indexed_count = 0
-            last_doc_id = ""
-            last_scope = "private_ops" if conv_private else (stable_project_scope(effective_cwd, cfg) if effective_cwd else "global")
-
-            for ch_idx, ch_turns, first_ts, body in prepared_chunks:
-                scope = "private_ops" if conv_private else last_scope
-                part_tag = f":p{ch_idx}" if len(chunks) > 1 and ch_turns[0]["step_index"] == ch_turns[-1]["step_index"] else ""
-                doc_id = f"agy:{conversation_id[:12]}:{ch_turns[0]['step_index']}-{ch_turns[-1]['step_index']}{part_tag}"
-                ok = store.upsert_document(
-                    doc_id=doc_id,
-                    path=str(transcript_path),
-                    title=base_title,
-                    body=body,
-                    source="antigravity",
-                    trust_tier="agent_local",
-                    scope=scope,
-                    valid_from=first_ts,
-                    valid_to=None,
-                    evergreen=False,
+    with exclusive_file_lock(store.cache_dir / "indexer.lock"):
+        last_idx, last_offset, stored_path, stored_cwd = store.get_cursor_state(conversation_id)
+        sticky_scope = store.get_cursor_scope(conversation_id)
+        effective_cwd = (cwd or "").strip() or stored_cwd
+        # Reset byte_offset if switching files (e.g. transcript.jsonl -> transcript_full.jsonl)
+        seek_offset = last_offset if stored_path == str(transcript_path) else 0
+        max_idx, new_offset, turns = _extract_turns_incremental(transcript_path, last_idx, seek_offset)
+        conv_private = (sticky_scope == "private_ops") or (infer_scope("", effective_cwd, cfg) == "private_ops")
+        if not turns:
+            if max_idx > last_idx or new_offset != last_offset or stored_path != str(transcript_path):
+                store.set_cursor(
+                    conversation_id,
+                    str(transcript_path),
+                    max_idx,
+                    byte_offset=new_offset,
+                    cwd=effective_cwd,
+                    scope="private_ops" if conv_private else None,
                 )
-                if ok:
-                    indexed_count += 1
-                last_doc_id = doc_id
-                last_scope = scope
+            return {"indexed": 0, "last_step_index": max_idx}
 
-            store.set_cursor(
-                conversation_id,
-                str(transcript_path),
-                max_idx,
-                byte_offset=new_offset,
-                cwd=effective_cwd,
-                scope="private_ops" if conv_private else last_scope,
+        first_user = next((t["text"] for t in turns if t["role"] == "user"), "")
+        title_hint = scrub_text(
+            first_user.splitlines()[0][:80] if first_user else f"Antigravity session {conversation_id[:8]}"
+        )
+        base_title = f"Session {conversation_id[:8]}: {title_hint}"
+
+        chunks = _chunk_turns(turns, target_chars=TARGET_CHUNK_CHARS)
+        prepared_chunks: list[tuple[int, list[dict], str, str]] = []
+        for ch_idx, ch_turns in enumerate(chunks):
+            if not any(t["role"] in ("user", "assistant") for t in ch_turns):
+                continue
+            first_ts = ch_turns[0]["created_at"] or datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+            rendered: list[str] = []
+            for t in ch_turns:
+                if t["role"] == "tool":
+                    rendered.append(t["text"])
+                else:
+                    cleaned = scrub_text(t["text"])
+                    part_suffix = f" part {t['part']}" if t.get("part") else ""
+                    rendered.append(f"**{t['role']}** (step {t['step_index']}{part_suffix}):\n{cleaned}")
+            body = "\n\n".join(rendered)
+            if infer_scope(body, effective_cwd, cfg) == "private_ops":
+                conv_private = True
+            prepared_chunks.append((ch_idx, ch_turns, first_ts, body))
+
+        if conv_private:
+            store.promote_conversation_scope(conversation_id, "private_ops")
+
+        indexed_count = 0
+        last_doc_id = ""
+        last_scope = "private_ops" if conv_private else (stable_project_scope(effective_cwd, cfg) if effective_cwd else "global")
+
+        for ch_idx, ch_turns, first_ts, body in prepared_chunks:
+            scope = "private_ops" if conv_private else last_scope
+            part_tag = f":p{ch_idx}" if len(chunks) > 1 and ch_turns[0]["step_index"] == ch_turns[-1]["step_index"] else ""
+            doc_id = f"agy:{conversation_id[:12]}:{ch_turns[0]['step_index']}-{ch_turns[-1]['step_index']}{part_tag}"
+            ok = store.upsert_document(
+                doc_id=doc_id,
+                path=str(transcript_path),
+                title=base_title,
+                body=body,
+                source="antigravity",
+                trust_tier="agent_local",
+                scope=scope,
+                valid_from=first_ts,
+                valid_to=None,
+                evergreen=False,
             )
-            return {
-                "indexed": indexed_count,
-                "chunks": len(chunks),
-                "doc_id": last_doc_id,
-                "turns": len(turns),
-                "last_step_index": max_idx,
-                "scope": last_scope,
-            }
-        finally:
-            fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+            if ok:
+                indexed_count += 1
+            last_doc_id = doc_id
+            last_scope = scope
+
+        store.set_cursor(
+            conversation_id,
+            str(transcript_path),
+            max_idx,
+            byte_offset=new_offset,
+            cwd=effective_cwd,
+            scope="private_ops" if conv_private else last_scope,
+        )
+        return {
+            "indexed": indexed_count,
+            "chunks": len(chunks),
+            "doc_id": last_doc_id,
+            "turns": len(turns),
+            "last_step_index": max_idx,
+            "scope": last_scope,
+        }
 
 
 def _rotate_log_serialized(cache_dir: Path) -> None:
